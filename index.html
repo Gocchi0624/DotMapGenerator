@@ -1,18 +1,27 @@
 <!DOCTYPE html>
 <!--
-  長方形マップ原案ジェネレーター  v1.0（オリジナル版）
+  長方形マップ原案ジェネレーター  v1.1
 
   【このファイルを改変する人・AIへのお願い / Note for people and AI editing this file】
-  - このファイル（オリジナル版）は上書きせず、そのまま残してください。
-  - 改変するときは、コピーして別の名前の新しいファイルを作ってください。
-    例: versions/v1.1-作者名-変更内容.html
-  - 新しいファイルの先頭のコメントに「元にしたバージョン」「作者」「変更点」を書いてください。
+  - このファイルは直接改変してかまいません（元のコピーは不要です）。
+  - ただし、前のバージョンの機能・見た目・動きは消さないでください。
+    新しい機能を入れるときは、トグルボタンや切り替えメニューを付けて、
+    前のバージョンの動きもそのまま選べるようにしてください。
+  - 元の方法では、同じシード番号と設定なら今までと同じマップが出るようにしてください。
+  - 改変したら、下の「変更履歴」に1行追記し、バージョン番号を上げてください。
   - 詳しくは README.md と AGENTS.md を見てください。
 
-  - Please keep this original file unchanged. Do not overwrite it.
-  - Make your changes in a NEW copy, e.g. versions/v1.1-yourname-change.html
-  - In the new file's header comment, write: based-on version, author, and changes.
+  - You may edit this file directly. No separate copy is needed.
+  - Do NOT remove existing features. Add a toggle or selector so the user can
+    still choose the previous behavior exactly as it was.
+  - With the original method, the same seed and settings must produce the same map.
+  - Bump the version and add a line to the change log below.
   - See README.md and AGENTS.md for details.
+
+  変更履歴 / Change log:
+  - v1.0 最初の版 / initial version
+  - v1.1 拡大画面に .txt / .csv / .json / PNG の保存ボタンを追加（コピー機能はそのまま）
+         Added .txt / .csv / .json / PNG download buttons (copy buttons kept)
 -->
 <html lang="ja">
 <head>
@@ -106,6 +115,14 @@ dialog::backdrop{background:#0009}
 <button class="btn ghost" id="cpRects">長方形の座標をコピー</button>
 <span id="msg" aria-live="polite"></span>
 </div>
+<p class="info">ファイルで保存（GitHub Pages版やパソコンで直接開いたときに使えます）</p>
+<div class="acts">
+<button class="btn ghost" id="dlTxt">.txt（0と1）</button>
+<button class="btn ghost" id="dlCsv">.csv</button>
+<button class="btn ghost" id="dlJson">.json</button>
+<button class="btn ghost" id="dlPng">PNG（見た目どおり）</button>
+<button class="btn ghost" id="dlPng1">PNG（1マス=1ピクセル）</button>
+</div>
 </div>
 </dialog>
 
@@ -188,7 +205,34 @@ async function copy(t){try{await navigator.clipboard.writeText(t);$('msg').textC
 grid.addEventListener('click',e=>{const b=e.target.closest('.card');if(b)openMap(+b.dataset.i)});
 $('close').addEventListener('click',()=>dlg.close());
 dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});
-$('cpTiles').addEventListener('click',()=>{const{W,H,g}=cur;let s='';for(let y=0;y<H;y++){let row='';for(let x=0;x<W;x++)row+=g[y*W+x];s+=row+'\n'}copy(s)});
+const rows=(sep)=>{const{W,H,g}=cur,out=[];for(let y=0;y<H;y++){const r=[];for(let x=0;x<W;x++)r.push(g[y*W+x]);out.push(r.join(sep))}return out};
+$('cpTiles').addEventListener('click',()=>copy(rows('').join('\n')+'\n'));
+const fname=ext=>`map_seed${cur.seed}_${cur.W}x${cur.H}.${ext}`;
+function save(blob,name){
+  try{const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);$('msg').textContent=`${name} を保存しました（保存されない場合、この画面では保存が制限されています）`}
+  catch(e){$('msg').textContent='この画面では保存できませんでした'}
+}
+const saveText=(t,name,type)=>save(new Blob([t],{type:type+';charset=utf-8'}),name);
+$('dlTxt').addEventListener('click',()=>saveText(rows('').join('\n')+'\n',fname('txt'),'text/plain'));
+$('dlCsv').addEventListener('click',()=>saveText(rows(',').join('\n')+'\n',fname('csv'),'text/csv'));
+$('dlJson').addEventListener('click',()=>{
+  const o=opts(),{W,H,g}=cur,tiles=[];
+  for(let y=0;y<H;y++)tiles.push(Array.from(g.slice(y*W,y*W+W)));
+  const data={format:'rect-map-generator',formatVersion:1,generatorVersion:'1.1',
+    note:'tiles[0] is the TOP row. 0=sea, 1=land. / tiles[0]が一番上の行。0=海 1=陸',
+    width:W,height:H,seed:cur.seed,landPercent:cur.land,
+    settings:{rectMin:o.rmin,rectMax:o.rmax,rectSize:o.sz,smooth:o.smooth},
+    rects:cur.rects,tiles};
+  saveText(JSON.stringify(data,null,1).replace(/\[\n\s+([\d,\n\s]+?)\n\s+\]/g,(m,a)=>'['+a.replace(/\s+/g,'')+']'),fname('json'),'application/json');
+});
+function savePng(cv,name){cv.toBlob(b=>b?save(b,name):($('msg').textContent='画像を作れませんでした'),'image/png')}
+$('dlPng').addEventListener('click',()=>savePng(big,fname('png')));
+$('dlPng1').addEventListener('click',()=>{
+  const{W,H,g}=cur,cv=document.createElement('canvas');cv.width=W;cv.height=H;
+  const c=cv.getContext('2d'),im=c.createImageData(W,H);
+  for(let i=0;i<W*H;i++){const v=g[i]?255:0;im.data.set([v,v,v,255],i*4)}
+  c.putImageData(im,0,0);savePng(cv,fname('1px.png').replace('.1px.png','_1px.png'));
+});
 $('cpRects').addEventListener('click',()=>copy('x,y,幅,高さ\n'+cur.rects.map(t=>`${t.x},${t.y},${t.w},${t.h}`).join('\n')));
 $('again').addEventListener('click',()=>{$('seed').value=Math.floor(Math.random()*99999)+1;render()});
 $('redraw').addEventListener('click',render);

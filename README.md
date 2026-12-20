@@ -11,29 +11,40 @@ A tool that generates rough 2D RPG world-map sketches by overlapping random rect
 - 長方形の数・大きさ、マップの大きさ、角の丸め具合を変えられます。
 - 案をクリックすると拡大し、タイルデータ（0=海 1=陸）や長方形の座標をコピーできます。
 - 同じシード番号と設定なら、同じマップが再現されます。
+- 拡大画面から .txt / .csv / .json / PNG で保存できます（GitHub Pages版やパソコンで直接開いたとき）。
+
+## 保存形式 / File formats
+
+すべて「1行目＝マップの一番上」「0=海、1=陸」です。Unityなど上方向がYプラスのエンジンでは、上下を反転して読み込んでください。
+All formats: first row = TOP of the map, 0 = sea, 1 = land. Flip vertically for Y-up engines such as Unity.
+
+- `.txt`：`0110…` のように1行1列ずつ並べた文字 / one line per row, no separators
+- `.csv`：カンマ区切り / comma separated
+- `.json`：`width` `height` `seed` `settings` `rects`（x, y, w, h）`tiles`（2次元配列）
+- `_1px.png`：1マス=1ピクセル、白=陸・黒=海 / 1 pixel per tile, white = land, black = sea
 
 ## バージョンの残し方（改変する人・AIへのお願い）
 
-このリポジトリでは、**元のバージョンを残したまま、新しいバージョンを別ファイルとして追加する**ルールにしています。
+このリポジトリでは、**前のバージョンの機能を消さず、切り替えで選べるように残す**ルールにしています。
 
-1. `index.html`（オリジナル版）と、`versions/` の中の既存ファイルは**上書き・削除しない**でください。
-2. 改変版は `versions/` フォルダに**新しいファイル**として作ってください。
-   - 名前の例：`versions/v1.1-作者名-変更内容.html`
-3. 新しいファイルの先頭コメントに、次の3つを書いてください。
-   - 元にしたバージョン（例：v1.0）
-   - 作者
-   - 変更点
-4. 下の「バージョン一覧」に1行追加してください。
+1. `index.html` は直接改変してかまいません（元のファイルのコピーは不要です）。
+2. ただし、**前のバージョンの機能・見た目・動きは消さないでください。** 新しい機能を入れるときは、トグルボタンや切り替えメニューを付けて、前のバージョンの動きもそのまま選べるようにしてください。
+3. 同じシード番号と設定なら、元の方法では今までと同じマップが出るようにしてください。
+4. ファイル先頭のコメントのバージョン番号を上げ、下の「バージョン一覧」に1行追加してください。
+
+AI向けの詳しいルールは `AGENTS.md` にあります。
 
 ### Version rule (for people and AI)
 
-- Do **not** overwrite or delete `index.html` or existing files in `versions/`.
-- Add your modified version as a **new file** in `versions/`, e.g. `versions/v1.1-yourname-change.html`.
-- In its header comment, write the based-on version, author, and changes.
-- Add one line to the version list below.
+- You may edit `index.html` directly. No separate copy of the original is needed.
+- Do **not** remove existing features. Add a toggle or selector so the previous behavior can still be chosen.
+- With the original method, the same seed and settings must still produce the same map.
+- Bump the version in the header comment and add a row to the table below.
+- Details for AI agents: see `AGENTS.md`.
 
 ## バージョン一覧 / Versions
 
 | バージョン | ファイル | 作者 | 元にした版 | 変更点 |
 |---|---|---|---|---|
 | v1.0 | index.html | （作者名） | — | 最初の版 |
+| v1.1 | index.html | （作者名） | v1.0 | .txt / .csv / .json / PNG の保存ボタンを追加 |
