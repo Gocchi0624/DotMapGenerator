@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  長方形マップ原案ジェネレーター  v1.1
+  長方形マップ原案ジェネレーター  v1.3
 
   【このファイルを改変する人・AIへのお願い / Note for people and AI editing this file】
   - このファイルは直接改変してかまいません（元のコピーは不要です）。
@@ -22,13 +22,20 @@
   - v1.0 最初の版 / initial version
   - v1.1 拡大画面に .txt / .csv / .json / PNG の保存ボタンを追加（コピー機能はそのまま）
          Added .txt / .csv / .json / PNG download buttons (copy buttons kept)
+  - v1.2 「合成・整形」タブを追加（複数マップの重ね合わせ・整形・書き出し・設定の保存）。
+         処理のきまりは docs/composition-spec.md（Unity側 GRPGMaker と同じ結果にする）。「1枚作る」は変更なし
+         Added "合成・整形" (compose & shape) tab. Rules: docs/composition-spec.md. Single-map generator unchanged
+  - v1.2.1 合成プレビューの表示幅をキャンバスの大きさに合わせ、レイヤー一覧の折り返しを修正
+  - v1.3 「合成・整形」に手直し（1マス単位で陸・海を描く、元に戻す／やり直す、表示の拡大）を追加。
+         手直しは整形のあとに最後にかかる。合成の設定ファイルに "edits" として保存。今までの機能は変更なし
+         Added per-tile hand edits (paint land/sea, undo/redo, zoom) applied after shaping. Saved as "edits"
 -->
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>長方形マップ原案ジェネレーター</title>
-<meta name="claude:search" content="長方形をランダムに重ねて、2D RPGのワールドマップの原案を一度に10〜20枚作るツール。長方形の数、マップの大きさ、角を丸める強さを変えて作り直せ、気に入った案は拡大してシード番号やタイルデータをコピーできる。海と陸のドット絵風の地図が並ぶ一覧画面。random map generator, overlapping rectangles, world map sketch.">
+<meta name="claude:search" content="長方形をランダムに重ねて、2D RPGのワールドマップの原案を一度に10〜20枚作るツール。気に入った案は拡大してタイルデータや画像で保存できる。「合成・整形」タブでは複数のマップをレイヤーとして並べ、回転・反転・拡大して足したり削ったりし、角を丸める・小さな島を消すなどの整形をかけて書き出せる。random map generator, overlapping rectangles, map compositor.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=M+PLUS+1p:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -53,6 +60,19 @@ header p{margin:8px 0 0;max-width:62ch;opacity:.9}
 <h1>長方形マップ原案ジェネレーター</h1>
 <p>長方形をランダムに重ねて陸地を作ります。気になる案をクリックすると拡大して、長方形の線やタイルデータを確認できます。</p>
 </div></header>
+
+<style>
+.tabs{background:var(--sea2);}
+.tabs .in{max-width:1240px;margin:0 auto;padding:0 16px;display:flex;gap:4px}
+.tab{min-height:44px;padding:8px 18px;border:0;border-radius:8px 8px 0 0;background:transparent;color:#fff;font-weight:700;cursor:pointer;opacity:.75}
+.tab[aria-pressed=true]{background:var(--card);color:var(--ink);opacity:1}
+.tab:focus-visible{outline:3px solid var(--acc);outline-offset:-3px}
+</style>
+<nav class="tabs"><div class="in">
+<button class="tab" id="tabGen" aria-pressed="true">1枚作る</button>
+<button class="tab" id="tabComp" aria-pressed="false">合成・整形</button>
+</div></nav>
+<div id="genView">
 
 <style>
 .bar{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
@@ -93,6 +113,131 @@ main{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
 <p class="note">同じシード番号と設定なら、いつでも同じマップが再現されます。気に入った案は番号をメモしておくと安心です。</p>
 <div class="grid" id="grid"></div>
 </main>
+</div>
+
+<style>
+#compView{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
+.cg{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:20px;align-items:start}
+@media(max-width:900px){.cg{grid-template-columns:minmax(0,1fr)}}
+.pv{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+@media(min-width:901px){.pv{position:sticky;top:12px}}
+.pvw{overflow:auto;max-height:72vh;border-radius:6px;background:var(--bg);display:flex;align-items:flex-start;padding:8px}
+.stage{position:relative;flex:none;margin:0 auto;outline:2px solid var(--ink)}
+#cpv{display:block;image-rendering:pixelated;touch-action:none;cursor:grab}
+#cpv.drag{cursor:grabbing}#cpv.paint{cursor:crosshair}
+#cov{position:absolute;left:0;top:0;pointer-events:none;image-rendering:pixelated}
+.tools{margin-bottom:10px}.tools .seg{margin-bottom:0}
+.tools .f select{width:auto}
+.sb:disabled{opacity:.4;cursor:default}
+#tmsg{font-size:13px;color:var(--acc);font-weight:700;min-height:1em;margin:0 0 6px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:10px}
+.seg button{min-height:40px;padding:6px 14px;border:0;background:transparent;color:var(--ink);cursor:pointer;font-weight:700}
+.seg button[aria-pressed=true]{background:var(--acc);color:#fff}
+.pnl{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:16px}
+.pnl h2{font-size:20px;margin-bottom:10px}
+.row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:end}
+.lys{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ly{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:6px}
+.ly.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.ly .lsel{flex:1 1 200px;text-align:start;min-height:44px;border:0;background:transparent;color:var(--ink);cursor:pointer;font-weight:700;padding:4px 6px}
+.ly .lsel span,.ly .lsel small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ly .lsel small{font-weight:400;color:var(--sub)}
+.lctl{display:flex;gap:6px;align-items:center;margin-inline-start:auto;flex:none}
+.lctl .ck,.lctl .sb{white-space:nowrap}
+.sb{min-height:40px;min-width:40px;padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer}
+.sb:focus-visible,.ly .lsel:focus-visible,.seg button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.f input[type=text]{width:12em}
+.nud{display:grid;grid-template-columns:repeat(3,44px);gap:4px}
+.nud .sb{min-height:44px}
+.sh{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;align-items:center}
+.sh .f input{width:6em}
+.warn{font-size:13px;color:var(--acc);margin:8px 0 0;white-space:pre-line}
+.empty{color:var(--sub);font-size:14px;margin:8px 0 0}
+#cmsg{font-size:14px;color:var(--acc);font-weight:700}
+</style>
+<section id="compView" hidden>
+<p class="note">複数のマップを並べて重ね、形を整えてから書き出します。レイヤーは「1枚作る」で案を拡大して「合成のレイヤーに追加」を押すか、ファイル（.txt / .csv / .json）から追加できます。作業中の内容はこのブラウザに自動で残ります。</p>
+<div class="cg">
+<div class="pv">
+<div class="seg" role="group" aria-label="プレビューの表示"><button data-v="raw" aria-pressed="false">合成のみ</button><button data-v="shaped" aria-pressed="true">整形・手直し後</button></div>
+<div class="row tools">
+<div class="seg" role="group" aria-label="道具"><button data-t="move" aria-pressed="true">移動</button><button data-t="land" aria-pressed="false">陸を描く</button><button data-t="sea" aria-pressed="false">海を描く</button><button data-t="erase" aria-pressed="false">手直しを消す</button></div>
+<label class="f">ペンの太さ<select data-x="brush"><option value="1">1マス</option><option value="2">2マス</option><option value="3">3マス</option><option value="5">5マス</option><option value="9">9マス</option></select></label>
+<label class="f">表示の大きさ<select data-x="zoom"><option value="fit">画面に合わせる</option><option value="4">1マス=4px</option><option value="8">1マス=8px</option><option value="12">1マス=12px</option><option value="16">1マス=16px</option><option value="24">1マス=24px</option></select></label>
+</div>
+<div class="row tools">
+<button class="sb" data-b="undo" disabled>元に戻す</button><button class="sb" data-b="redo" disabled>やり直す</button><button class="sb" data-b="clearEdits">手直しをすべて消す</button>
+</div>
+<p id="tmsg" aria-live="polite"></p>
+<div class="pvw"><div class="stage"><canvas id="cpv" width="1" height="1"></canvas><canvas id="cov" width="1" height="1"></canvas></div></div>
+<p class="info" id="cinfo"></p>
+<p class="info">「移動」ではドラッグでレイヤーを動かせます（選んでいるレイヤー、その外なら一番上に重なっているレイヤー）。「陸を描く」「海を描く」では1マス単位で描き直せます。手直しは整形のあとに最後にかかり、キャンバスのマスに記録されるので、レイヤーを動かしても手直しの場所は動きません。細かく直すときは「表示の大きさ」を上げてください。元に戻す：Ctrl+Z、やり直す：Ctrl+Y。</p>
+</div>
+<div>
+<div class="pnl">
+<h2>キャンバス</h2>
+<div class="row">
+<label class="f">幅<input type="number" data-c="cw" min="4" max="500"></label>
+<label class="f">高さ<input type="number" data-c="ch" min="4" max="500"></label>
+</div>
+</div>
+<div class="pnl">
+<h2>レイヤー</h2>
+<div class="row">
+<button class="btn ghost" data-b="addFile">ファイルから追加</button>
+<input type="file" data-f="add" accept=".txt,.csv,.json,text/plain,text/csv,application/json" multiple hidden>
+</div>
+<ul class="lys" id="lys"></ul>
+<p class="empty" id="lyEmpty">まだレイヤーがありません。</p>
+<p class="warn" id="cwarn"></p>
+</div>
+<div class="pnl" id="edPnl" hidden>
+<h2>選んでいるレイヤー</h2>
+<div class="row">
+<label class="f">名前<input type="text" data-k="name" maxlength="40"></label>
+<label class="f">位置 x<input type="number" data-k="x"></label>
+<label class="f">位置 y<input type="number" data-k="y"></label>
+<div class="nud" aria-label="1マスずつ動かす"><span></span><button class="sb" data-n="0,-1" aria-label="上へ">↑</button><span></span><button class="sb" data-n="-1,0" aria-label="左へ">←</button><button class="sb" data-n="0,1" aria-label="下へ">↓</button><button class="sb" data-n="1,0" aria-label="右へ">→</button></div>
+</div>
+<div class="row" style="margin-top:8px">
+<label class="f">回転（時計回り）<select data-k="rotation"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+<label class="f">拡大<select data-k="scale"><option value="1">1倍</option><option value="2">2倍</option><option value="3">3倍</option><option value="4">4倍</option></select></label>
+<label class="f">合成のしかた<select data-k="blend"><option value="add">足す</option><option value="subtract">削る</option><option value="overwrite">上書き</option></select></label>
+<label class="ck"><input type="checkbox" data-k="flipX">左右反転</label>
+<label class="ck"><input type="checkbox" data-k="flipY">上下反転</label>
+</div>
+<p class="info" id="edInfo"></p>
+</div>
+<div class="pnl">
+<h2>整形（上から順に行います）</h2>
+<div class="sh">
+<label class="ck"><input type="checkbox" data-s="smooth.enabled">角を丸める</label><label class="f">回数（0〜5）<input type="number" data-s="smooth.iterations" min="0" max="5"></label>
+<label class="ck"><input type="checkbox" data-s="grow.enabled">陸を広げる／狭める</label><label class="f">マス数（−10〜10）<input type="number" data-s="grow.amount" min="-10" max="10"></label>
+<label class="ck"><input type="checkbox" data-s="removeIslands.enabled">小さな島を消す</label><label class="f">これより小さい島<input type="number" data-s="removeIslands.minSize" min="0"></label>
+<label class="ck"><input type="checkbox" data-s="fillLakes.enabled">小さな湖・穴を埋める</label><label class="f">これより小さい湖<input type="number" data-s="fillLakes.minSize" min="0"></label>
+<label class="ck"><input type="checkbox" data-s="seaBorder.enabled">外周を海にする</label><label class="f">端からのマス数<input type="number" data-s="seaBorder.width" min="0"></label>
+</div>
+</div>
+<div class="pnl">
+<h2>書き出し・設定の保存</h2>
+<p class="info" style="margin-top:0">整形・手直し後の結果を書き出します</p>
+<div class="acts">
+<button class="btn ghost" data-b="exTxt">.txt</button>
+<button class="btn ghost" data-b="exCsv">.csv</button>
+<button class="btn ghost" data-b="exJson">.json</button>
+</div>
+<p class="info">合成の設定（キャンバス・レイヤー・整形）をまとめて保存・読み込み</p>
+<div class="acts">
+<button class="btn ghost" data-b="saveComp">設定を保存</button>
+<button class="btn ghost" data-b="loadComp">設定を読み込む</button>
+<input type="file" data-f="comp" accept=".json,application/json" hidden>
+<button class="btn ghost" data-b="clearComp">すべて消す</button>
+</div>
+<p id="cmsg" aria-live="polite"></p>
+</div>
+</div>
+</div>
+</section>
 
 <style>
 dialog{border:0;border-radius:12px;padding:0;background:var(--card);color:var(--ink);width:min(960px,96vw);max-height:94vh}
@@ -113,6 +258,7 @@ dialog::backdrop{background:#0009}
 <div class="acts">
 <button class="btn ghost" id="cpTiles">タイルデータをコピー（0=海 1=陸）</button>
 <button class="btn ghost" id="cpRects">長方形の座標をコピー</button>
+<button class="btn" id="toComp">合成のレイヤーに追加</button>
 <span id="msg" aria-live="polite"></span>
 </div>
 <p class="info">ファイルで保存（GitHub Pages版やパソコンで直接開いたときに使えます）</p>
@@ -126,6 +272,119 @@ dialog::backdrop{background:#0009}
 </div>
 </dialog>
 
+<script>
+/* 合成・整形の処理（Unity側 GRPGMaker と同じ結果になるように、docs/composition-spec.md の「処理のきまり」に従う）
+   座標：左上が原点、下に行くほどYが増える。0=海 1=陸。マップは {W, H, g:Uint8Array} */
+const RM=(()=>{
+  function parseMap(text){
+    const warns=[];let bad=0;
+    const val=v=>{const s=String(v).trim();if(s==='1')return 1;if(s!=='0')bad++;return 0};
+    const t=String(text).replace(/^\uFEFF/,''),s=t.trimStart();
+    let rows,fmt,jw=null,jh=null;
+    if(s[0]==='{'){
+      fmt='json';let j;
+      try{j=JSON.parse(s)}catch(e){throw new Error('JSONとして読めませんでした')}
+      if(j&&j.format==='rect-map-composition')throw new Error('これは合成の設定ファイルです。「設定を読み込む」から開いてください');
+      const tl=Array.isArray(j&&j.tiles)?j.tiles:[];
+      rows=tl.map(r=>Array.isArray(r)?r.map(val):[]);
+      if(Number.isInteger(j.width)&&j.width>0)jw=j.width;
+      if(Number.isInteger(j.height)&&j.height>0)jh=j.height;
+    }else{
+      const lines=t.split(/\r?\n/).filter(l=>l.trim()!=='');
+      fmt=s.includes(',')?'csv':'txt';
+      rows=lines.map(l=>fmt==='csv'?l.split(',').map(val):[...l.trim()].map(val));
+    }
+    const W0=rows.reduce((a,r)=>Math.max(a,r.length),0),H0=rows.length;
+    if(rows.some(r=>r.length!==W0))warns.push('行の長さがそろっていないため、短い行の足りない部分を海にしました');
+    if(bad)warns.push(`0と1以外の値が${bad}個あったため、海にしました`);
+    let W=W0,H=H0;
+    if(fmt==='json'&&jw!==null&&jh!==null){
+      if(jw!==W0||jh!==H0)warns.push(`width・height（${jw}×${jh}）とtilesの大きさ（${W0}×${H0}）が違うため、width・heightに合わせました`);
+      W=jw;H=jh;
+    }
+    const g=new Uint8Array(W*H);
+    for(let y=0;y<H&&y<rows.length;y++)for(let x=0;x<W&&x<rows[y].length;x++)g[y*W+x]=rows[y][x];
+    return{W,H,g,fmt,warns};
+  }
+
+  const rotOf=r=>[0,90,180,270].includes(+r)?+r:0;
+  const scaleOf=n=>Math.max(1,Math.min(4,Math.floor(+n)||1));
+  function tSize(m,o){const r=rotOf(o.rotation),N=scaleOf(o.scale),sw=r===90||r===270;return{W:(sw?m.H:m.W)*N,H:(sw?m.W:m.H)*N}}
+
+  // 反転（元の向きで）→ 時計回りに回転 → 拡大。変形後のマスから元のマスを逆にたどる
+  function transform(m,o){
+    const{W,H,g}=m,r=rotOf(o.rotation),N=scaleOf(o.scale),sw=r===90||r===270;
+    const rw=sw?H:W,rh=sw?W:H,TW=rw*N,TH=rh*N,out=new Uint8Array(TW*TH);
+    for(let y=0;y<TH;y++)for(let x=0;x<TW;x++){
+      const rx=Math.floor(x/N),ry=Math.floor(y/N);let sx,sy;
+      if(r===90){sx=ry;sy=rw-1-rx}
+      else if(r===180){sx=rw-1-rx;sy=rh-1-ry}
+      else if(r===270){sx=rh-1-ry;sy=rx}
+      else{sx=rx;sy=ry}
+      if(o.flipX)sx=W-1-sx;
+      if(o.flipY)sy=H-1-sy;
+      out[y*TW+x]=g[sy*W+sx];
+    }
+    return{W:TW,H:TH,g:out};
+  }
+
+  // 一覧の上から順に重ねる。最初はすべて海。はみ出しは無視
+  function compose(cw,ch,layers){
+    const g=new Uint8Array(cw*ch);
+    for(const L of layers){
+      if(!L||!L.enabled||!L.map||!L.map.W||!L.map.H)continue;
+      const t=transform(L.map,L),lx=Math.floor(+L.x)||0,ly=Math.floor(+L.y)||0;
+      for(let y=0;y<t.H;y++){const cy=ly+y;if(cy<0||cy>=ch)continue;
+        for(let x=0;x<t.W;x++){const cx=lx+x;if(cx<0||cx>=cw)continue;
+          const v=t.g[y*t.W+x],i=cy*cw+cx;
+          if(L.blend==='subtract'){if(v)g[i]=0}
+          else if(L.blend==='overwrite')g[i]=v;
+          else{if(v)g[i]=1}
+        }}
+    }
+    return{W:cw,H:ch,g};
+  }
+
+  function nb(m,fn){// 周り8マス＋自分（外は海）を数えて全マス同時に計算
+    const{W,H,g}=m,o=new Uint8Array(W*H);
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){let c=0;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const X=x+dx,Y=y+dy;if(X>=0&&Y>=0&&X<W&&Y<H)c+=g[Y*W+X]}
+      o[y*W+x]=fn(c)?1:0}
+    return{W,H,g:o};
+  }
+  const smooth=(m,n)=>{for(let i=0;i<n;i++)m=nb(m,c=>c>=5);return m};
+  const grow=(m,a)=>{const f=a>0?c=>c>=1:c=>c===9;for(let i=0;i<Math.abs(a);i++)m=nb(m,f);return m};
+
+  function comps(m,val){// 上下左右でつながるかたまり
+    const{W,H,g}=m,seen=new Uint8Array(W*H),out=[];
+    for(let s=0;s<W*H;s++){if(seen[s]||g[s]!==val)continue;
+      const cells=[s];seen[s]=1;let edge=false;
+      for(let k=0;k<cells.length;k++){const i=cells[k],x=i%W,y=(i-x)/W;
+        if(x===0||y===0||x===W-1||y===H-1)edge=true;
+        for(const[nx,ny]of[[x-1,y],[x+1,y],[x,y-1],[x,y+1]]){if(nx<0||ny<0||nx>=W||ny>=H)continue;const j=ny*W+nx;if(!seen[j]&&g[j]===val){seen[j]=1;cells.push(j)}}}
+      out.push({cells,edge})}
+    return out;
+  }
+  function removeIslands(m,min){if(min<=1)return m;const g=m.g.slice();for(const c of comps(m,1))if(c.cells.length<min)for(const i of c.cells)g[i]=0;return{W:m.W,H:m.H,g}}
+  function fillLakes(m,min){if(min<=1)return m;const g=m.g.slice();for(const c of comps(m,0))if(!c.edge&&c.cells.length<min)for(const i of c.cells)g[i]=1;return{W:m.W,H:m.H,g}}
+  function seaBorder(m,n){const{W,H}=m,g=m.g.slice();for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(x<n||y<n||x>=W-n||y>=H-n)g[y*W+x]=0;return{W,H,g}}
+
+  const int=(v,d)=>Number.isFinite(+v)?Math.trunc(+v):d;
+  function shape(m,s){// 順番は固定
+    if(s.smooth.enabled)m=smooth(m,Math.max(0,Math.min(5,int(s.smooth.iterations,2))));
+    if(s.grow.enabled)m=grow(m,Math.max(-10,Math.min(10,int(s.grow.amount,1))));
+    if(s.removeIslands.enabled)m=removeIslands(m,int(s.removeIslands.minSize,10));
+    if(s.fillLakes.enabled)m=fillLakes(m,int(s.fillLakes.minSize,10));
+    if(s.seaBorder.enabled)m=seaBorder(m,Math.max(0,int(s.seaBorder.width,1)));
+    return m;
+  }
+  // 手直し（ジェネレーターだけの機能）：e[i] 0=そのまま 1=陸にする 2=海にする。整形のあとに最後にかける
+  function applyEdits(m,e){if(!e)return m;const g=m.g.slice();for(let i=0;i<g.length&&i<e.length;i++){if(e[i]===1)g[i]=1;else if(e[i]===2)g[i]=0}return{W:m.W,H:m.H,g}}
+  const islands=m=>comps(m,1).length;
+  const landRate=m=>{let c=0;for(const v of m.g)c+=v;return m.g.length?c/m.g.length:0};
+  return{parseMap,tSize,transform,compose,smooth,grow,removeIslands,fillLakes,seaBorder,shape,applyEdits,islands,landRate};
+})();
+</script>
 <script>
 {
 const $=id=>document.getElementById(id);
@@ -191,8 +450,9 @@ function render(){
   grid.querySelectorAll('canvas').forEach((cv,i)=>draw(cv,maps[i],px,o.lines));
 }
 
+let curI=0;
 function openMap(i){
-  cur=maps[i];const o=opts();
+  cur=maps[i];curI=i;const o=opts();
   $('dt').textContent=`No.${i+1}`;
   draw(big,cur,o.W>64?10:14,true);
   $('dinfo').textContent=`シード番号 ${cur.seed}（一覧のシード ${o.seed} の${i+1}枚目）・${cur.W}×${cur.H}タイル・長方形 ${cur.rects.length}個・陸地 ${cur.land}%。拡大画面では長方形の線をいつも表示します。`;
@@ -208,17 +468,17 @@ dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});
 const rows=(sep)=>{const{W,H,g}=cur,out=[];for(let y=0;y<H;y++){const r=[];for(let x=0;x<W;x++)r.push(g[y*W+x]);out.push(r.join(sep))}return out};
 $('cpTiles').addEventListener('click',()=>copy(rows('').join('\n')+'\n'));
 const fname=ext=>`map_seed${cur.seed}_${cur.W}x${cur.H}.${ext}`;
-function save(blob,name){
-  try{const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);$('msg').textContent=`${name} を保存しました（保存されない場合、この画面では保存が制限されています）`}
-  catch(e){$('msg').textContent='この画面では保存できませんでした'}
+function save(blob,name,el=$('msg')){
+  try{const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);el.textContent=`${name} を保存しました（保存されない場合、この画面では保存が制限されています）`}
+  catch(e){el.textContent='この画面では保存できませんでした'}
 }
-const saveText=(t,name,type)=>save(new Blob([t],{type:type+';charset=utf-8'}),name);
+const saveText=(t,name,type,el)=>save(new Blob([t],{type:type+';charset=utf-8'}),name,el);
 $('dlTxt').addEventListener('click',()=>saveText(rows('').join('\n')+'\n',fname('txt'),'text/plain'));
 $('dlCsv').addEventListener('click',()=>saveText(rows(',').join('\n')+'\n',fname('csv'),'text/csv'));
 $('dlJson').addEventListener('click',()=>{
   const o=opts(),{W,H,g}=cur,tiles=[];
   for(let y=0;y<H;y++)tiles.push(Array.from(g.slice(y*W,y*W+W)));
-  const data={format:'rect-map-generator',formatVersion:1,generatorVersion:'1.1',
+  const data={format:'rect-map-generator',formatVersion:1,generatorVersion:'1.3',
     note:'tiles[0] is the TOP row. 0=sea, 1=land. / tiles[0]が一番上の行。0=海 1=陸',
     width:W,height:H,seed:cur.seed,landPercent:cur.land,
     settings:{rectMin:o.rmin,rectMax:o.rmax,rectSize:o.sz,smooth:o.smooth},
@@ -242,6 +502,255 @@ $('smooth').addEventListener('input',()=>{$('smo').textContent=$('smooth').value
 ['size','lines','cnt','rmin','rmax'].forEach(id=>$(id).addEventListener('change',render));
 addEventListener('DOMContentLoaded',()=>{$('rszo').textContent=szN[$('rsz').value];$('smo').textContent=$('smooth').value;render()});
 if(document.readyState!=='loading'){$('rszo').textContent=szN[$('rsz').value];$('smo').textContent=$('smooth').value;render()}
+
+/* ===== 合成・整形（v1.2）／手直し（v1.3） ===== */
+const CV=$('compView'),q=s=>CV.querySelector(s),qa=s=>CV.querySelectorAll(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const defShaping=()=>({smooth:{enabled:false,iterations:2},grow:{enabled:false,amount:1},removeIslands:{enabled:false,minSize:10},fillLakes:{enabled:false,minSize:10},seaBorder:{enabled:false,width:1}});
+const C={cw:200,ch:150,layers:[],sel:-1,shaping:defShaping(),view:'shaped',edits:new Int8Array(200*150),tool:'move',brush:1,zoom:'fit'};
+let hist=[],fut=[];
+const editCount=()=>{let c=0;for(const v of C.edits)if(v)c++;return c};
+function remapEdits(ow,oh){const n=new Int8Array(C.cw*C.ch);for(let y=0;y<Math.min(oh,C.ch);y++)for(let x=0;x<Math.min(ow,C.cw);x++)n[y*C.cw+x]=C.edits[y*ow+x];C.edits=n;hist=[];fut=[]}
+function editsToJson(){if(!editCount())return null;const rows=[];for(let y=0;y<C.ch;y++)rows.push(Array.from(C.edits.slice(y*C.cw,y*C.cw+C.cw),v=>v===1?'1':v===2?'0':'.').join(''));return{note:'1=陸にする 0=海にする .=そのまま（整形のあとにかける）',width:C.cw,height:C.ch,rows}}
+function editsFromJson(e){C.edits=new Int8Array(C.cw*C.ch);hist=[];fut=[];if(!e||!Array.isArray(e.rows))return;e.rows.forEach((r,y)=>{if(y>=C.ch||typeof r!=='string')return;for(let x=0;x<r.length&&x<C.cw;x++){const c=r[x];C.edits[y*C.cw+x]=c==='1'?1:c==='0'?2:0}})}
+let lid=1,warnText='';
+const blendN={add:'足す',subtract:'削る',overwrite:'上書き'};
+const clampI=(v,a,b,d)=>{v=Math.trunc(+v);return Number.isFinite(v)?Math.max(a,Math.min(b,v)):d};
+
+function newLayer(name,map,extra={}){
+  const L=Object.assign({id:lid++,name:name||'レイヤー',enabled:true,x:0,y:0,rotation:0,flipX:false,flipY:false,scale:1,blend:'add',map},extra);
+  if(!('x' in extra)){const s=RM.tSize(map,L);L.x=Math.floor((C.cw-s.W)/2);L.y=Math.floor((C.ch-s.H)/2)}
+  return L;
+}
+function addLayer(L){C.layers.push(L);C.sel=C.layers.length-1;update(true)}
+
+/* 保存用の形式に変換 */
+const mapToJson=m=>{const t=[];for(let y=0;y<m.H;y++)t.push(Array.from(m.g.slice(y*m.W,y*m.W+m.W)));return{width:m.W,height:m.H,tiles:t}};
+function compToJson(){
+  return{format:'rect-map-composition',formatVersion:1,canvas:{width:C.cw,height:C.ch},
+    layers:C.layers.map(L=>({name:L.name,enabled:L.enabled,x:L.x,y:L.y,rotation:L.rotation,flipX:L.flipX,flipY:L.flipY,scale:L.scale,blend:L.blend,map:mapToJson(L.map)})),
+    shaping:JSON.parse(JSON.stringify(C.shaping)),...(editCount()?{edits:editsToJson()}:{})};
+}
+const compact=s=>s.replace(/\[\n\s+([\d,\n\s]+?)\n\s+\]/g,(m,a)=>'['+a.replace(/\s+/g,'')+']');
+function loadComp(j){
+  if(!j||j.format!=='rect-map-composition')throw new Error('合成の設定ファイル（rect-map-composition）ではありません');
+  const ws=[];
+  C.cw=clampI(j.canvas&&j.canvas.width,4,500,200);C.ch=clampI(j.canvas&&j.canvas.height,4,500,150);
+  C.layers=(Array.isArray(j.layers)?j.layers:[]).map((l,i)=>{
+    const p=RM.parseMap(JSON.stringify(l.map||{}));p.warns.forEach(w=>ws.push(`${l.name||'レイヤー'+(i+1)}：${w}`));
+    return newLayer(String(l.name||'レイヤー'+(i+1)).slice(0,40),{W:p.W,H:p.H,g:p.g},{enabled:l.enabled!==false,x:clampI(l.x,-9999,9999,0),y:clampI(l.y,-9999,9999,0),rotation:[0,90,180,270].includes(+l.rotation)?+l.rotation:0,flipX:!!l.flipX,flipY:!!l.flipY,scale:clampI(l.scale,1,4,1),blend:blendN[l.blend]?l.blend:'add'});
+  });
+  const d=defShaping(),s=j.shaping||{};
+  for(const k in d)for(const f in d[k]){const v=s[k]&&s[k][f];if(v!==undefined)d[k][f]=typeof d[k][f]==='boolean'?!!v:(Number.isFinite(+v)?Math.trunc(+v):d[k][f])}
+  C.shaping=d;C.sel=C.layers.length?0:-1;warnText=ws.join('\n');
+  editsFromJson(j.edits);
+}
+
+/* 自動保存（このブラウザだけ） */
+const LS='rect-map-composition-autosave';let saveT=0;
+function autosave(){clearTimeout(saveT);saveT=setTimeout(()=>{try{localStorage.setItem(LS,JSON.stringify(compToJson()))}catch(e){}},400)}
+try{const s=localStorage.getItem(LS);if(s)loadComp(JSON.parse(s));warnText=''}catch(e){}
+
+/* 計算と描画 */
+let res={raw:null,shaped:null,final:null},rafP=0,rafO=0,hover=null;
+function compute(){res.raw=RM.compose(C.cw,C.ch,C.layers);res.shaped=RM.shape(res.raw,C.shaping);res.final=RM.applyEdits(res.shaped,C.edits)}
+function refreshEdits(){res.final=RM.applyEdits(res.shaped,C.edits);cancelAnimationFrame(rafP);rafP=requestAnimationFrame(drawPv);updHist();autosave()}
+const schedOv=()=>{cancelAnimationFrame(rafO);rafO=requestAnimationFrame(drawOv)};
+function drawPv(){
+  const m=C.view==='raw'?res.raw:res.final,cv=$('cpv'),ov=$('cov');let disp,px;
+  if(C.zoom==='fit'){const wr=q('.pvw'),aw=Math.max(100,(wr.clientWidth||600)-20),ah=Math.max(120,innerHeight*.72-20);disp=Math.min(aw/m.W,ah/m.H);px=Math.max(2,Math.min(12,Math.ceil(disp)))}
+  else{px=Math.max(1,Math.min(+C.zoom||8,Math.floor(8000/Math.max(m.W,m.H))));disp=px}
+  draw(cv,{W:m.W,H:m.H,g:m.g,rects:[]},px,false);cv.dataset.px=px;
+  ov.width=cv.width;ov.height=cv.height;
+  const sw=Math.floor(m.W*disp)+'px',sh=Math.floor(m.H*disp)+'px';
+  for(const c of[cv,ov]){c.style.width=sw;c.style.height=sh}
+  drawOv();
+  $('cinfo').textContent=`キャンバス ${m.W}×${m.H}・陸 ${Math.round(RM.landRate(m)*1000)/10}%・島 ${RM.islands(m)}個・手直し ${editCount()}マス（${C.view==='raw'?'合成のみ':'整形・手直し後'}）`;
+}
+function drawOv(){
+  const ov=$('cov'),c=ov.getContext('2d'),px=+$('cpv').dataset.px||1,paint=C.tool!=='move';
+  c.clearRect(0,0,ov.width,ov.height);
+  if(paint&&px>=8){// マス目の線
+    c.beginPath();for(let x=1;x<C.cw;x++){c.moveTo(x*px+.5,0);c.lineTo(x*px+.5,ov.height)}for(let y=1;y<C.ch;y++){c.moveTo(0,y*px+.5);c.lineTo(ov.width,y*px+.5)}
+    c.setLineDash([]);c.lineWidth=1;c.strokeStyle='rgba(255,255,255,.14)';c.stroke()}
+  if(paint&&C.view!=='raw'&&px>=4){// 手直ししたマスに小さな印
+    const d=Math.max(2,Math.floor(px/3)),o=Math.floor((px-d)/2);
+    for(let i=0;i<C.edits.length;i++){const v=C.edits[i];if(!v)continue;const x=i%C.cw,y=(i-x)/C.cw;c.fillStyle=v===1?'#1d5e1d':'#ffffff';c.fillRect(x*px+o,y*px+o,d,d)}}
+  C.layers.forEach((L,i)=>{if(!L.enabled||i===C.sel)return;const s=RM.tSize(L.map,L);c.setLineDash([4,3]);c.lineWidth=1;c.strokeStyle=paint?'rgba(255,255,255,.3)':'rgba(255,255,255,.55)';c.strokeRect(L.x*px+.5,L.y*px+.5,s.W*px-1,s.H*px-1)});
+  const L=C.layers[C.sel];
+  if(L){const s=RM.tSize(L.map,L);c.setLineDash([]);c.lineWidth=paint?2:3;c.strokeStyle=paint?'rgba(232,87,42,.5)':'#e8572a';c.strokeRect(L.x*px+1.5,L.y*px+1.5,s.W*px-3,s.H*px-3)}
+  if(paint&&hover){const n=C.brush,o=Math.floor((n-1)/2);c.setLineDash([]);c.lineWidth=2;
+    c.strokeStyle=C.tool==='land'?'#ffffff':C.tool==='sea'?'#10213a':'#e8572a';c.strokeRect((hover.x-o)*px+1,(hover.y-o)*px+1,n*px-2,n*px-2)}
+}
+function update(full){
+  compute();
+  cancelAnimationFrame(rafP);rafP=requestAnimationFrame(drawPv);
+  if(full){renderList();renderEditor()}else{renderListLabels();renderEdInfo()}
+  autosave();
+}
+function renderList(){
+  $('lys').innerHTML=C.layers.map((L,i)=>`<li class="ly${i===C.sel?' sel':''}"><button class="lsel" data-a="sel" data-i="${i}" aria-pressed="${i===C.sel}"><span class="ln">${esc(L.name)}</span><small class="ls"></small></button><span class="lctl"><label class="ck"><input type="checkbox" data-a="en" data-i="${i}"${L.enabled?' checked':''}>使う</label><button class="sb" data-a="up" data-i="${i}" aria-label="上へ">↑</button><button class="sb" data-a="dn" data-i="${i}" aria-label="下へ">↓</button><button class="sb" data-a="dup" data-i="${i}">複製</button><button class="sb" data-a="del" data-i="${i}">削除</button></span></li>`).join('');
+  $('lyEmpty').hidden=C.layers.length>0;
+  $('cwarn').textContent=warnText;
+  renderListLabels();
+}
+function renderListLabels(){
+  $('lys').querySelectorAll('.ly').forEach((li,i)=>{const L=C.layers[i];if(!L)return;const s=RM.tSize(L.map,L);
+    li.querySelector('.ln').textContent=L.name;li.querySelector('.ls').textContent=`${s.W}×${s.H}・${blendN[L.blend]}・位置 ${L.x},${L.y}`});
+}
+function renderEditor(){
+  const L=C.layers[C.sel];$('edPnl').hidden=!L;if(!L)return;
+  qa('[data-k]').forEach(e=>{const v=L[e.dataset.k];if(e.type==='checkbox')e.checked=!!v;else e.value=String(v)});
+  renderEdInfo();
+}
+function renderEdInfo(){const L=C.layers[C.sel];if(!L)return;const s=RM.tSize(L.map,L);
+  $('edInfo').textContent=`元の大きさ ${L.map.W}×${L.map.H} → 変形後 ${s.W}×${s.H}。リストは上から順に重なり、下にあるレイヤーほど上に来ます。`;
+  qa('[data-k=x]')[0].value=L.x;qa('[data-k=y]')[0].value=L.y}
+function renderStatic(){
+  qa('[data-c]').forEach(e=>e.value=C[e.dataset.c]);
+  qa('[data-s]').forEach(e=>{const[k,f]=e.dataset.s.split('.');if(e.type==='checkbox')e.checked=!!C.shaping[k][f];else e.value=C.shaping[k][f]});
+  qa('[data-v]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===C.view)));
+  qa('[data-t]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.t===C.tool)));
+  qa('[data-x]').forEach(e=>e.value=String(C[e.dataset.x]));
+  $('cpv').classList.toggle('paint',C.tool!=='move');updHist();
+}
+
+/* タブ */
+function showTab(comp){
+  $('genView').hidden=comp;CV.hidden=!comp;
+  $('tabGen').setAttribute('aria-pressed',String(!comp));$('tabComp').setAttribute('aria-pressed',String(comp));
+  if(comp){renderStatic();update(true)}
+}
+$('tabGen').addEventListener('click',()=>showTab(false));
+$('tabComp').addEventListener('click',()=>showTab(true));
+
+/* 1枚作るから追加 */
+$('toComp').addEventListener('click',()=>{
+  addLayer(newLayer(`No.${curI+1}（シード${cur.seed}）`,{W:cur.W,H:cur.H,g:cur.g.slice()}));
+  $('msg').textContent=`「合成・整形」にレイヤーとして追加しました（全${C.layers.length}枚）`;
+});
+
+/* レイヤー一覧の操作 */
+$('lys').addEventListener('click',e=>{
+  const b=e.target.closest('[data-a]');if(!b||b.dataset.a==='en')return;const i=+b.dataset.i,a=b.dataset.a,Ls=C.layers;
+  if(a==='sel')C.sel=i;
+  else if(a==='up'&&i>0){[Ls[i-1],Ls[i]]=[Ls[i],Ls[i-1]];if(C.sel===i)C.sel=i-1;else if(C.sel===i-1)C.sel=i}
+  else if(a==='dn'&&i<Ls.length-1){[Ls[i+1],Ls[i]]=[Ls[i],Ls[i+1]];if(C.sel===i)C.sel=i+1;else if(C.sel===i+1)C.sel=i}
+  else if(a==='dup'){const s=Ls[i],d=Object.assign({},s,{id:lid++,name:(s.name+' のコピー').slice(0,40),map:{W:s.map.W,H:s.map.H,g:s.map.g.slice()}});Ls.splice(i+1,0,d);C.sel=i+1}
+  else if(a==='del'){Ls.splice(i,1);if(C.sel>=Ls.length)C.sel=Ls.length-1}
+  update(true);
+});
+$('lys').addEventListener('change',e=>{const b=e.target.closest('[data-a=en]');if(!b)return;C.layers[+b.dataset.i].enabled=b.checked;update(false)});
+
+/* 選んでいるレイヤーの編集 */
+q('#edPnl').addEventListener('input',e=>{
+  const k=e.target.dataset.k,L=C.layers[C.sel];if(!k||!L)return;const v=e.target;
+  if(k==='name')L.name=v.value.slice(0,40)||'レイヤー';
+  else if(k==='flipX'||k==='flipY')L[k]=v.checked;
+  else if(k==='blend')L.blend=blendN[v.value]?v.value:'add';
+  else if(k==='rotation')L.rotation=[0,90,180,270].includes(+v.value)?+v.value:0;
+  else if(k==='scale')L.scale=clampI(v.value,1,4,1);
+  else if(k==='x'||k==='y'){if(v.value===''||v.value==='-')return;L[k]=clampI(v.value,-9999,9999,0)}
+  update(false);
+});
+q('#edPnl').addEventListener('click',e=>{const b=e.target.closest('[data-n]'),L=C.layers[C.sel];if(!b||!L)return;const[dx,dy]=b.dataset.n.split(',').map(Number);L.x+=dx;L.y+=dy;update(false)});
+
+/* キャンバス・整形・表示 */
+qa('[data-c]').forEach(e=>e.addEventListener('change',()=>{const ow=C.cw,oh=C.ch;C[e.dataset.c]=clampI(e.value,4,500,C[e.dataset.c]);e.value=C[e.dataset.c];if(ow!==C.cw||oh!==C.ch)remapEdits(ow,oh);update(false)}));
+qa('[data-s]').forEach(e=>e.addEventListener(e.type==='checkbox'?'change':'input',()=>{
+  const[k,f]=e.dataset.s.split('.');
+  if(e.type==='checkbox')C.shaping[k][f]=e.checked;else{if(e.value===''||e.value==='-')return;C.shaping[k][f]=Math.trunc(+e.value)||0}
+  update(false);
+}));
+qa('[data-v]').forEach(b=>b.addEventListener('click',()=>{C.view=b.dataset.v;renderStatic();update(false)}));
+qa('[data-t]').forEach(b=>b.addEventListener('click',()=>{C.tool=b.dataset.t;renderStatic();schedOv();
+  $('tmsg').textContent=C.tool==='move'?'':(C.view==='raw'?'描くと「整形・手直し後」の表示に切り替わります':'')}));
+qa('[data-x]').forEach(e=>e.addEventListener('change',()=>{C[e.dataset.x]=e.dataset.x==='brush'?clampI(e.value,1,9,1):e.value;cancelAnimationFrame(rafP);rafP=requestAnimationFrame(drawPv)}));
+
+/* 手直しの履歴 */
+function updHist(){const u=q('[data-b=undo]'),r=q('[data-b=redo]');if(u)u.disabled=!hist.length;if(r)r.disabled=!fut.length}
+function pushHist(){hist.push(C.edits.slice());if(hist.length>80)hist.shift();fut=[];updHist()}
+function undo(){if(!hist.length)return;fut.push(C.edits.slice());C.edits=hist.pop();refreshEdits()}
+function redo(){if(!fut.length)return;hist.push(C.edits.slice());C.edits=fut.pop();refreshEdits()}
+q('[data-b=undo]').addEventListener('click',undo);
+q('[data-b=redo]').addEventListener('click',redo);
+q('[data-b=clearEdits]').addEventListener('click',()=>{if(!editCount())return;pushHist();C.edits=new Int8Array(C.cw*C.ch);refreshEdits();$('tmsg').textContent='手直しをすべて消しました（「元に戻す」で戻せます）'});
+addEventListener('keydown',e=>{
+  if(CV.hidden||!(e.ctrlKey||e.metaKey)||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;
+  const k=e.key.toLowerCase();
+  if(k==='z'&&!e.shiftKey){e.preventDefault();undo()}else if(k==='y'||(k==='z'&&e.shiftKey)){e.preventDefault();redo()}
+});
+addEventListener('resize',()=>{if(!CV.hidden){cancelAnimationFrame(rafP);rafP=requestAnimationFrame(drawPv)}});
+
+/* ドラッグで移動 */
+const cpv=$('cpv');let dragS=null,paintS=null;
+function cellAt(e){const r=cpv.getBoundingClientRect(),px=+cpv.dataset.px||1;return{x:Math.floor((e.clientX-r.left)*(cpv.width/r.width)/px),y:Math.floor((e.clientY-r.top)*(cpv.height/r.height)/px)}}
+const inside=(L,p)=>{const s=RM.tSize(L.map,L);return p.x>=L.x&&p.y>=L.y&&p.x<L.x+s.W&&p.y<L.y+s.H};
+function paintAt(p){const n=C.brush,o=Math.floor((n-1)/2),v=C.tool==='land'?1:C.tool==='sea'?2:0;
+  for(let dy=0;dy<n;dy++)for(let dx=0;dx<n;dx++){const x=p.x-o+dx,y=p.y-o+dy;if(x>=0&&y>=0&&x<C.cw&&y<C.ch)C.edits[y*C.cw+x]=v}}
+function paintLine(a,b){let x=a.x,y=a.y;const dx=Math.abs(b.x-x),dy=-Math.abs(b.y-y),sx=x<b.x?1:-1,sy=y<b.y?1:-1;let er=dx+dy;
+  for(;;){paintAt({x,y});if(x===b.x&&y===b.y)break;const e2=2*er;if(e2>=dy){er+=dy;x+=sx}if(e2<=dx){er+=dx;y+=sy}}}
+cpv.addEventListener('pointerdown',e=>{
+  const p=cellAt(e);
+  if(C.tool!=='move'){
+    if(e.button>0)return;
+    if(C.view==='raw'){C.view='shaped';renderStatic();$('tmsg').textContent='「整形・手直し後」の表示に切り替えました'}
+    pushHist();paintAt(p);paintS={last:p};hover=p;
+    cpv.setPointerCapture(e.pointerId);e.preventDefault();refreshEdits();return;
+  }
+  let i=-1;
+  if(C.layers[C.sel]&&C.layers[C.sel].enabled&&inside(C.layers[C.sel],p))i=C.sel;
+  else for(let k=C.layers.length-1;k>=0;k--)if(C.layers[k].enabled&&inside(C.layers[k],p)){i=k;break}
+  if(i<0)return;
+  const ch=i!==C.sel;C.sel=i;dragS={p,x:C.layers[i].x,y:C.layers[i].y};
+  cpv.setPointerCapture(e.pointerId);cpv.classList.add('drag');e.preventDefault();
+  if(ch)update(true);
+});
+cpv.addEventListener('pointermove',e=>{
+  const p=cellAt(e);
+  if(paintS){if(p.x!==paintS.last.x||p.y!==paintS.last.y){paintLine(paintS.last,p);paintS.last=p;hover=p;refreshEdits()}return}
+  if(dragS){const L=C.layers[C.sel];if(!L)return;const nx=dragS.x+p.x-dragS.p.x,ny=dragS.y+p.y-dragS.p.y;if(nx!==L.x||ny!==L.y){L.x=nx;L.y=ny;update(false)}return}
+  if(C.tool!=='move'&&(!hover||hover.x!==p.x||hover.y!==p.y)){hover=p;schedOv()}
+});
+const endDrag=()=>{if(dragS){dragS=null;cpv.classList.remove('drag')}if(paintS){paintS=null;autosave()}};
+cpv.addEventListener('pointerup',endDrag);cpv.addEventListener('pointercancel',endDrag);
+cpv.addEventListener('pointerleave',()=>{if(!paintS){hover=null;schedOv()}});
+
+/* ファイルから追加 */
+const fAdd=q('[data-f=add]'),fComp=q('[data-f=comp]');
+q('[data-b=addFile]').addEventListener('click',()=>fAdd.click());
+fAdd.addEventListener('change',async()=>{
+  const ws=[];
+  for(const f of fAdd.files){
+    try{const p=RM.parseMap(await f.text());if(!p.W||!p.H)throw new Error('マップのデータが見つかりませんでした');
+      p.warns.forEach(w=>ws.push(`${f.name}：${w}`));C.layers.push(newLayer(f.name.replace(/\.[^.]+$/,'').slice(0,40),{W:p.W,H:p.H,g:p.g}))}
+    catch(err){ws.push(`${f.name}：${err.message}`)}
+  }
+  C.sel=C.layers.length-1;warnText=ws.join('\n');fAdd.value='';update(true);
+});
+
+/* 書き出し・設定 */
+const cfn=ext=>`composite_${res.final.W}x${res.final.H}.${ext}`;
+const resRows=sep=>{const m=res.final,o=[];for(let y=0;y<m.H;y++)o.push(Array.from(m.g.slice(y*m.W,y*m.W+m.W)).join(sep));return o};
+q('[data-b=exTxt]').addEventListener('click',()=>saveText(resRows('').join('\n')+'\n',cfn('txt'),'text/plain',$('cmsg')));
+q('[data-b=exCsv]').addEventListener('click',()=>saveText(resRows(',').join('\n')+'\n',cfn('csv'),'text/csv',$('cmsg')));
+q('[data-b=exJson]').addEventListener('click',()=>{const m=res.final;
+  const d=Object.assign({format:'rect-map-generator',formatVersion:1,generatorVersion:'1.3',note:'tiles[0] is the TOP row. 0=sea, 1=land. / tiles[0]が一番上の行。0=海 1=陸'},mapToJson(m));
+  saveText(compact(JSON.stringify(d,null,1)),cfn('json'),'application/json',$('cmsg'))});
+q('[data-b=saveComp]').addEventListener('click',()=>saveText(compact(JSON.stringify(compToJson(),null,1)),`composition_${C.cw}x${C.ch}.json`,'application/json',$('cmsg')));
+q('[data-b=loadComp]').addEventListener('click',()=>fComp.click());
+fComp.addEventListener('change',async()=>{const f=fComp.files[0];if(!f)return;
+  try{loadComp(JSON.parse(await f.text()));renderStatic();update(true);$('cmsg').textContent=`${f.name} を読み込みました`}
+  catch(err){$('cmsg').textContent=`読み込めませんでした：${err.message}`}
+  fComp.value=''});
+let clrArm=0;
+q('[data-b=clearComp]').addEventListener('click',e=>{
+  const b=e.currentTarget;
+  if(!clrArm){clrArm=setTimeout(()=>{clrArm=0;b.textContent='すべて消す'},4000);b.textContent='もう一度押すと消えます';return}
+  clearTimeout(clrArm);clrArm=0;b.textContent='すべて消す';
+  C.layers=[];C.sel=-1;C.shaping=defShaping();C.cw=200;C.ch=150;C.edits=new Int8Array(200*150);hist=[];fut=[];warnText='';renderStatic();update(true);$('cmsg').textContent='すべて消しました';
+});
+compute();
 }
 </script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
